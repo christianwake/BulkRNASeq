@@ -625,7 +625,8 @@ rule GSEA_plots:
     custom_sets = config['custom_sets'],
     strats = strats_str
   output:
-    results_dir + '{test}_GSEA.pdf'
+    pdf_file = results_dir + '{test}_GSEA.pdf',
+    pdf_dir = directory(results_dir + '{test}_GSEA')
   shell:
     "Rscript {params.scripts}/GSEA_plots.R {output} {wildcards.test} '{params.gmt}' '{params.custom_sets}' '{params.strats}' {input}"
 

@@ -6,21 +6,6 @@ library('data.table')
 source('/home/cwake/snakemakes/Utility_functions.R')
 source('/home/cwake/snakemakes/DE_functions.R')
 
-get_strats <- function(gs, dats, n = F){
-  strats <- c()
-  ### For each stratification
-  for(i in 1:length(dats)){
-    if(gs %in% row.names(dats[[i]])){
-      strats <- c(strats, names(dats)[i])
-    }
-  }
-  if(n){
-    res <- length(strats)
-  } else{
-    res <- toString(strats)
-  }
-  return(res)
-}
 
 if(interactive()){
   args <- c('/home/cwake/projects/2021612_finch/results/Treatment_DESeq2.xls',
@@ -44,7 +29,7 @@ if(interactive()){
 }else{
   args = commandArgs(trailingOnly=TRUE)
 }
-xls_file <- args[1]
+excel_file <- args[1]
 sig_file <- args[2]
 pthresh <- as.numeric(args[3])
 files <- args[4:length(args)]
@@ -59,32 +44,44 @@ for(i in 1:length(files)){
   dat_list[[i]] <- read.table(file, sep = '\t', quote = "", header = T, row.names = 1)
 }
 names(dat_list) <- tab_names
-dats <- lapply(dat_list, function(dat) dat[which(dat$padj < as.numeric(pthresh)),])
+
+### Subset each by input p-value threshold
+p_val <- c('padj', 'p_val_adj')
+p_val <- p_val[which(p_val %in% colnames(dat_list[[1]]))]
+dats <- lapply(dat_list, function(dat) dat[which(dat[, p_val] < as.numeric(pthresh)),])
 
 ### Create summary data
-sig_res <- unique(unlist(lapply(dats, function(dat) row.names(dat))))
-out <- as.data.frame(sig_res)
-row.names(out) <- sig_res
+#sig_res <- unique(unlist(lapply(dats, function(dat) row.names(dat))))
+#out <- as.data.frame(sig_res)
+#row.names(out) <- sig_res
 ### Add size, gtf_name
-cols <- c('size', 'gene_name_gtf')
-cols <- cols[cols %in% colnames(dat_list[[1]])]
-for(col in cols){
-  out[, col] <- sapply(row.names(out), function(x) dat_list[[1]][x, col])
-}
-out$n_sig <- sapply(row.names(out), function(gs) get_strats(gs, dats, T))
-out$sig_strats <- sapply(row.names(out), function(gs) get_strats(gs, dats))
-### Specific to finch data
-# out$sig_strats <- gsub('Treatment_Euth_Age-', '', out$sig_strats)
-# out$sig_strats <- gsub('Treatment_', '', out$sig_strats)
+#cols <- c('size', 'gene_name_gtf')
+#cols <- cols[cols %in% colnames(dat_list[[1]])]
+#for(col in cols){
+#  out[, col] <- sapply(row.names(out), function(x) dat_list[[1]][x, col])
+#}
+#out$n_sig <- sapply(row.names(out), function(gs) get_strats(gs, dats, T))
+#out$sig_strats <- sapply(row.names(out), function(gs) get_strats(gs, dats))
 
-out <- out[order(out$n_sig, decreasing = T),]
-out <- out[, colnames(out)[colnames(out) != 'sig_res']]
+#out <- out[order(out$n_sig, decreasing = T),]
+#out <- out[, colnames(out)[colnames(out) != 'sig_res']]
 
-dat_list[['Summary']] <- out
-dats[['Summary']] <- out
+#dat_list[['Summary']] <- out
+#dats[['Summary']] <- out
 ### Write all results
-WriteXLS(x = dat_list, ExcelFileName = xls_file, SheetNames = names(dat_list), row.names = T)
+#WriteXLS(x = dat_list, ExcelFileName = xls_file, SheetNames = names(dat_list), row.names = T)
 ### Write significant results
-WriteXLS(x = dats, ExcelFileName = sig_file, SheetNames = names(dats), row.names = T)
+#WriteXLS(x = dats, ExcelFileName = sig_file, SheetNames = names(dats), row.names = T)
 ###
 
+if('gene_id' %in% colnames(dats[[1]])){
+  features <- unique(unlist(lapply(dats, function(res) res$gene_id)))
+} else{
+  features <- c()
+}
+### In Utilty_functions.R
+out <- summary_and_toc(dat_list, dats)
+
+#### Note - This was updated to use the newer excel functions in December 2026 but without testing.
+write_excel(excel_file, out[['all']], feature_ids = features, overwrite = TRUE)
+write_excel(sig_file, out[['sig']], feature_ids = features, overwrite = TRUE)
