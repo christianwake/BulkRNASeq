@@ -10,6 +10,14 @@ configfile: 'project_config_file.yaml'
 localrules: aggregate_fastqc, aggregate_bams, aggregate_rseqc
 
 config = defaultdict(str, config)
+read_length = config['read_length']
+if read_length == '':
+  read_length = 150
+### For STAR this value is recommended max(read length) -1 
+read_length = str(int(read_length) - 1)
+starDB = config['starDB']
+if starDB == '':
+  starDB = 'resources/STAR/'
 
 sample_sheet = os.path.join(os.getcwd(), config['sample_sheet'])
 samples = pd.read_table(sample_sheet, sep = ',').set_index("Sample_Name", drop = False)
@@ -43,7 +51,7 @@ QC_specs = defaultdict(str, zip(qcdat.step_num, qcdat.file))
 print(qcdat)
 
 ### For dynamic resources requests
-size_step = [8000,15000,64000, 240000]
+size_step = [8000, 15000, 64000, 240000]
 def get_mem_mb(wildcards, attempt):
   return size_step[attempt]
 
@@ -59,7 +67,7 @@ def file_structure_formatting(template, samples, i):
 
 ##### Fastq file path management
 raw_file_source = config['raw_file_source'].lower().replace('_', ' ')
-### If input file structuer is 'sample sheet'
+### If input file structure is 'sample sheet'
 if raw_file_source == 'sample sheet':
   ### If the raw data full paths are entered in the sample files
   if 'R1_data_fastq' in samples.columns and 'R2_data_fastq' in samples.columns:
@@ -72,7 +80,6 @@ elif raw_file_source == 'custom':
   samples['R2_data_fastq'] = list([x.replace('_R1', '_R2') for x in samples['R1_data_fastq']])
   data_fastqs = list(samples['R1_data_fastq']) + list(samples['R2_data_fastq'])
 
-
 ### Get the basenames without extensions (remove gz first, then a generic extension probably fq or fastq)
 samples['R1_basename'] = list([os.path.splitext(os.path.basename(samples['R1_data_fastq'][i]).removesuffix('.gz'))[0] for i in range(0, len(samples['Sample_Name']))])
 samples['R2_basename'] = list([os.path.splitext(os.path.basename(samples['R2_data_fastq'][i]).removesuffix('.gz'))[0] for i in range(0, len(samples['Sample_Name']))])
@@ -84,7 +91,7 @@ samples['samp'] = list(samples['R1_basename'][i].split('_R1_')[0] for i in range
 ### 'samp' column in samples, containing sample file fastq names without path, without extension and without R number info. Used in rules aggregate_bams, aggregate_RSeQC and run_featurecounts.
 ### fastq_basenames list containing all fastq file names without path and without extension. Used in rules aggregate_fastq and aggregate_fastqc
 ### data_fastqs list containing all fastq files full original data directory. Used in rule cp_fastq_to_project_dir
-print(fastq_basenames)
+
 def get_data_fq_from_proj_fq(wildcards):
   return proj_fq_to_data_fq[wildcards.fastq]
 proj_fq_to_data_fq = dict(zip(fastq_basenames, data_fastqs))
@@ -101,6 +108,9 @@ if(len(strats) > 1):
 print('Stratifications: ')
 print(strat_list)
 
+
+
+reffa_dict = os.path.splitext(config['reffa'])[0] + '.dict'
 refbed = config['refbed']
 if config['refbed'] == '':
   gtfbase = os.path.splitext(os.path.basename(config['refgtf']))[0]
@@ -114,31 +124,15 @@ rule all:
     [results_dir + "{test}_GSEA.pdf".format(test = test) for test in tests],
     [results_dir + "{test}_DE.pdf".format(test = test) for test in tests]
 
-### FCs is a list
-#rule aggregate_fc_and_copy_to_project:
-#  input:  ### ancient is required though not ideal, because 'cat' apparently modifies the timestamp of the inputs :(
-#    ancient([os.path.join(config['data_dir'], FC, "raw_fastq_files.txt") for FC in list(flowcells.keys())])
-#  output:
-#    #'data/fastq/raw/copy_fastqs.sh'
-#    proj_fastqs
-#  params:
-#    sh_file = 'data/fastq/raw/copy_fastqs.sh'
-#  shell:  ### Remove it in case in exists, then create and run an sh file that copies raw fastq files from data directory to project's data directory
-#    """
-#    mkdir -p data/fastq/raw/
-#    rm -f {params.sh_file}
-#    cat {input} > {params.sh_file}
-#    sed -i 's/^/cp /' {params.sh_file}
-#    sed -i 's/$/ data\/fastq\/raw\/ /' {params.sh_file}
-#    sh {params.sh_file}
-#    """
-
 rule cp_fastq_to_project_dir:
   input:
-    ### Requires wildcard "fastq" and returns the full path of the R1 fastq, data path
+    ### Requires wildcard "fastq" and returns the full path of the fastq, data path
+    ### fastq wildcard includes R1 or R2 for that file
     get_data_fq_from_proj_fq
   output: ### wildcard values are in fastq_basenames
-    temp("data/fastq/raw/{fastq}.fastq.gz")
+    "data/fastq/raw/{fastq}.fastq.gz"
+  resources: ### Example sample maxRSS ~ 10G
+    mem_mb=20000
   shell:
     "cp {input} {output}"
 
@@ -147,8 +141,12 @@ rule run_fastqc_once:
     "data/fastq/{sdir}/{fastq}.fastq.gz"
   output:
     "data/fastq/{sdir}/fastqc/{fastq}_fastqc.zip"
+  conda:
+    'envs/fastqc.yaml'
+  resources: 
+    mem_mb=10000 ### Example job had maxRMM 7.4G
   shell:
-    "fastqc --extract -o data/fastq/{wildcards.sdir}/fastqc/ {input}"
+    "fastqc --extract --outdir data/fastq/{wildcards.sdir}/fastqc/ {input}"
 
 ### wildcard sdir cannot go in the expand function with the non-wildcard fastq
 rule aggregate_fastqc:
@@ -188,8 +186,8 @@ rule multiqc:
     "data/{sdir}/multiqc_input_files.txt"
   output:
     "data/{sdir}/multiqc.html"
-  #conda:
-  #  "/data/vrc_his/douek_lab/snakemakes/BulkRNASeq/multiqc.yml"
+  conda:
+    'envs/multiqc.yaml'
   shell:
     "multiqc --file-list {input} -f --filename {output}"
 
@@ -204,60 +202,91 @@ rule list_multiqcs:
     "ls {input} > {output}"
 
 ### Only necessary because of some trimmomatic unzipping error. May remove once that is solved or circumvented. 
-rule gunzip_once:
-  input: 
-    R1 = "data/fastq/raw/{sample}_R1_001.fastq.gz",
-    R2 = "data/fastq/raw/{sample}_R2_001.fastq.gz"
-  output: 
-    R1 = temp("data/fastq/raw/{sample}_R1_001.fastq"),
-    R2 = temp("data/fastq/raw/{sample}_R2_001.fastq")
-  shell:
-    """
-    gunzip -c {input.R1} > {output.R1}
-    gunzip -c {input.R2} > {output.R2}
-    """
+### Delete if trimmomatic hasn't caused any problems in a while
+#rule gunzip_once:
+#  input: 
+#    R1 = "data/fastq/raw/{sample}_R1_001.fastq.gz",
+#    R2 = "data/fastq/raw/{sample}_R2_001.fastq.gz"
+#  output: 
+#    R1 = temp("data/fastq/raw/{sample}_R1_001.fastq"),
+#    R2 = temp("data/fastq/raw/{sample}_R2_001.fastq")
+#  shell:
+#    """
+#    gunzip -c {input.R1} > {output.R1}
+#    gunzip -c {input.R2} > {output.R2}
+#    """
 
 rule run_trimmomatic_once:
   input:
-    R1 = "data/fastq/raw/{sample}_R1_001.fastq",
-    R2 = "data/fastq/raw/{sample}_R2_001.fastq"
+    #R1 = "data/fastq/raw/{sample}_R1_001.fastq",
+    #R2 = "data/fastq/raw/{sample}_R2_001.fastq"
+    R1 = "data/fastq/raw/{sample}_R1_001.fastq.gz",
+    R2 = "data/fastq/raw/{sample}_R2_001.fastq.gz"
   output:
     R1_paired = "data/fastq/clipped/paired/{sample}_R1_001.fastq.gz",
     R1_unpaired = "data/fastq/clipped/unpaired/{sample}_R1_001.fastq.gz",
     R2_paired = "data/fastq/clipped/paired/{sample}_R2_001.fastq.gz",
     R2_unpaired = "data/fastq/clipped/unpaired/{sample}_R2_001.fastq.gz"
+  conda:
+    'envs/trimmomatic.yaml'
+  resources: ### Largest sample run did ~4 hours, maxRSS 42G
+    mem_mb=50000,
+    runtime='6h'
   shell:
-    #"data/bam/multiqc.html"
-    #"java -Xmx7G -jar /data/vrc_his/douek_lab/programs/Trimmomatic-0.39/trimmomatic-0.39.jar PE -phred33 -threads 1 {input.R1} {input.R2} {output.R1_paired} {output.R1_unpaired} {output.R2_paired} {output.R2_unpaired} ILLUMINACLIP:/data/vrc_his/douek_lab/programs/Trimmomatic-0.39/adapters/TruSeq3-PE.fa:2:30:10:4:true LEADING:3 TRAILING:3 SLIDINGWINDOW:4:20 MINLEN:50"
-    "java -Xmx7G -jar trimmomatic-0.39.jar PE -phred33 -threads 1 {input.R1} {input.R2} {output.R1_paired} {output.R1_unpaired} {output.R2_paired} {output.R2_unpaired} ILLUMINACLIP:TruSeq3-PE.fa:2:30:10:4:true LEADING:3 TRAILING:3 SLIDINGWINDOW:4:20 MINLEN:50"
+    "java -Xmx7G -jar $CONDA_PREFIX/share/trimmomatic/trimmomatic.jar PE -phred33 -threads 1 {input.R1} {input.R2} {output.R1_paired} {output.R1_unpaired} {output.R2_paired} {output.R2_unpaired} ILLUMINACLIP:TruSeq3-PE.fa:2:30:10:4:true LEADING:3 TRAILING:3 SLIDINGWINDOW:4:20 MINLEN:50"
 
+#rule index_fasta:
+#  input:
+#    config['reffa']
+#  output:
+#    config['reffa'] + '.fai'
+#  conda:
+#    'envs/samtools.yaml'
+#  resources: ### Largest sample used max RSS 3.2G and 30 seconds 
+#    mem_mb=8000,
+#    runtime='5m'
+#  shell:
+#    "samtools faidx {input} -o {output}"
+
+### Example run - 8 hours, 67G max RSS 
 rule create_STAR_index:
   input:
     reffa = config['reffa'],
-    refgtf = config['refgtf']
+    refgtf = config['refgtf'],
+    read_length = read_length
   output:
     directory('resources/STAR/'),
     'resources/STAR/geneInfo.tab' 
+  conda:
+    'envs/star.yaml'
+  resources:
+    mem_mb=80000,
+    runtime='16h'
   shell:
     """
-    STAR --runMode genomeGenerate --runThreadN 1 --genomeDir resources/STAR/ --genomeFastaFiles {inputs.reffa} --sjdbGTFfile {inputs.refgtf} sjdbOverhang 150
+    STAR --runMode genomeGenerate --runThreadN 1 --genomeDir resources/STAR/ --genomeFastaFiles {input.reffa} --sjdbGTFfile {input.refgtf} sjdbOverhang {input.read_length}
     """
 
-rule run_STAR:
+rule run_star:
   input:
-    "data/fastq/clipped/paired/{sample}_R1_001.fastq.gz",
-    "data/fastq/clipped/paired/{sample}_R2_001.fastq.gz"
+    R1 = "data/fastq/clipped/paired/{sample}_R1_001.fastq.gz",
+    R2 = "data/fastq/clipped/paired/{sample}_R2_001.fastq.gz",
+    starDB = starDB
   params:
-    starDB = config['starDB'],
+    #starDB = config['starDB'],
     prefix = "data/bam/{sample}/{sample}_"
   output:
     "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam",
     "data/bam/{sample}/{sample}_Log.final.out"
-  resources: mem_mb=30000
+  conda:
+    'envs/star.yaml'
+  resources: ### Largest sample used max RSS 62G and 3 hours 
+    mem_mb=70000,
+    runtime='12h'
   shell:
     """
     mkdir -p "data/bam/{wildcards.sample}/"
-    STAR --genomeDir {params.starDB} --readFilesIn {input} --outFileNamePrefix {params.prefix} --readFilesCommand gzip -dc --outReadsUnmapped Fastx --outSAMtype BAM SortedByCoordinate --outFilterMultimapNmax 20 --outFilterMismatchNoverReadLmax 0.04 --limitSjdbInsertNsj 1200000
+    STAR --genomeDir {input.starDB} --readFilesIn {input.R1} {input.R2} --outFileNamePrefix {params.prefix} --readFilesCommand gzip -dc --outReadsUnmapped Fastx --outSAMtype BAM SortedByCoordinate --outFilterMultimapNmax 20 --outFilterMismatchNoverReadLmax 0.04 --limitSjdbInsertNsj 1200000
    """
 
 rule run_index:
@@ -265,15 +294,28 @@ rule run_index:
     "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam"
   output:
     "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam.bai"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 13G, 2 minutes 
+    mem_mb=20000,
+    runtime='10m'
   shell:
     "samtools index {input}"
 
+#####
+### The next 5 rules are for marking and removing duplicates are are not tied into the main pipeline
+#####
 rule sort_by_name:
   input:
     bam = "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam",
     bai = "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam.bai"
   output:
     "data/bam/{sample}/{sample}_sortn.bam"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 43G, 1 hour 
+    mem_mb=50000,
+    runtime='2h'
   shell:
     "samtools sort -n -O bam {input.bam} -o {output}"
 
@@ -282,6 +324,11 @@ rule run_fixmate:
     "data/bam/{sample}/{sample}_sortn.bam",
   output:
     "data/bam/{sample}/{sample}_fixmate.bam"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 36G, 30 min 
+    mem_mb=450000,
+    runtime='2h'
   shell:
     "samtools fixmate -m -O bam {input} {output}"
  
@@ -290,6 +337,11 @@ rule sort_by_coord:
     "data/bam/{sample}/{sample}_fixmate.bam",
   output:
     "data/bam/{sample}/{sample}_sortc.bam"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 48G, 1 hour 
+    mem_mb=55000,
+    runtime='2h'
   shell:
     "samtools sort -O bam {input} -o {output}"
 
@@ -298,6 +350,11 @@ rule run_markdup:
     "data/bam/{sample}/{sample}_sortc.bam"
   output:
     "data/bam/{sample}/{sample}_dedup.bam"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 34G, 32 minutes 
+    mem_mb=40000,
+    runtime='2h'
   shell:
     "samtools markdup -r {input} {output}"
 
@@ -307,8 +364,16 @@ rule bam_to_fastq:
   output:
     f1 = "data/fastq/deduplicated/{sample}_R1_001.fastq.gz",
     f2 = "data/fastq/deduplicated/{sample}_R2_001.fastq.gz"
+  conda:
+    'envs/samtools.yaml'
+  resources: ### Largest sample used max RSS 15.5G, 6 minutes
+    mem_mb=20000,
+    runtime='30m'
   shell:
     "samtools fastq -1 {output.f1} -2 {output.f2} {input}"
+
+#######
+#######
 
 ###  These two RSeQC functions take so long that they will run separately
 rule run_RSeQC_tin:
@@ -316,12 +381,16 @@ rule run_RSeQC_tin:
     bam = "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam",
     bai = "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam.bai"
   params:
-    anno = refbed,
     inter1 = '{sample}_Aligned.sortedByCoord.out.summary.txt',
     inter2 = '{sample}_Aligned.sortedByCoord.out.tin.xls'
   output: 
     tin = 'data/bam/{sample}/RSeQC/{sample}.out.summary.txt',
     xls = 'data/bam/{sample}/RSeQC/{sample}.out.tin.xls'
+  conda:
+    'envs/RSeQC.yaml'
+  resources: ### Largest sample used max RSS 2G, 4 minutes 
+    mem_mb=8000,
+    runtime='30m'
   shell:
     """
     tin.py -i {input.bam} -r {params.anno} > {output.tin}
@@ -329,6 +398,7 @@ rule run_RSeQC_tin:
     mv {params.inter2} {output.xls}
     """
 
+### In example, only completed 48000 transcripts in 12 hours...
 rule run_RSeQC_gbc:
   input: 
     bam = "data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam",
@@ -338,6 +408,11 @@ rule run_RSeQC_gbc:
     out_pref = 'data/bam/{sample}/RSeQC/{sample}'
   output:
     geneBody_cov = 'data/bam/{sample}/RSeQC/{sample}.geneBodyCoverage.txt'
+  conda:
+    'envs/RSeQC.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "geneBody_coverage.py -i {input.bam} -o {params.out_pref} -r {params.anno}"
 
@@ -358,6 +433,11 @@ rule run_RSeQC_once:
     read_GC = 'data/bam/{sample}/RSeQC/{sample}.GC.xls',
     dup_rate = 'data/bam/{sample}/RSeQC/{sample}.pos.DupRate.xls',
     RNA_frag_size = 'data/bam/{sample}/RSeQC/{sample}.RNA_fragment_size.txt'
+  conda:
+    'envs/RSeQC.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     """
     mkdir -p data/bam/{wildcards.sample}/RSeQC/
@@ -387,9 +467,12 @@ rule RSeQC_aggregate_sample:
     read_GC = 'data/bam/{sample}/RSeQC/{sample}.GC.xls',
     dup_rate = 'data/bam/{sample}/RSeQC/{sample}.pos.DupRate.xls',
     RNA_frag_size = 'data/bam/{sample}/RSeQC/{sample}.RNA_fragment_size.txt',
-    geneBody_cov = 'data/bam/{sample}/RSeQC/{sample}.geneBodyCoverage.txt',
+#    geneBody_cov = 'data/bam/{sample}/RSeQC/{sample}.geneBodyCoverage.txt',
     tin = 'data/bam/{sample}/RSeQC/{sample}.out.summary.txt',
     starlog = 'data/bam/{sample}/{sample}_Log.final.out'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   output:
     'data/bam/{sample}/RSeQC/multiqc_input_files.txt'
   shell:
@@ -404,18 +487,70 @@ rule make_gtf_R_object:
     'resources/gtf.RDS'
   conda:
     'envs/make_gtf_R_object.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     'Rscript {params.scripts}/gtf.R {input} {output}'
 
-rule make_bed_file:
+### Only needed for gatk which I couldn't get to work. Consider deletion.
+rule fasta_dict:
   input:
-    config['refgtf']
+    config['reffa']
+  output:
+    reffa_dict
+  conda:
+    'envs/gatk.yaml'
+  resources: ### Largest sample used max RSS 2.6G, 30 seconds 
+    mem_mb=6000,
+    runtime='5m'
+  shell:
+    "java -jar $CONDA_PREFIX/share/gatk4-4.6.2.0-1/gatk-package-4.6.2.0-local.jar CreateSequenceDictionary -R {input}" 
+
+#Error: no valid ID found for GFF record
+rule mod_gtf:
+  input:
+    refgtf = config['refgtf']
+  output:
+    'resources/ref.gtf'
+  conda:
+    'envs/gffread.yaml'
+  shell:
+    "gffread {input} -T -o {output}"
+
+#rule make_bed_file_gatk:
+#  input:
+#    #refgtf = config['refgtf'],
+#    refgtf = 'resources/ref.gtf',
+#    reffa = config['reffa'],
+#    reffai = config['reffa'] + '.fai'
+#  output:
+#    refbed
+#  conda:
+#    'envs/gatk.yaml'
+#  resources: ### Largest sample used max RSS  
+#    mem_mb=70000,
+#    runtime='12h'
+#  shell:
+#    """
+#    #gtf2bed < {input} > {output}
+#    java -jar $CONDA_PREFIX/share/gatk4-4.6.2.0-1/gatk-package-4.6.2.0-local.jar GtfToBed -gtf-path {input.refgtf} -reference {input.reffa} -output {output} 
+#    """
+
+rule make_bed_file_agat:
+  input:
+    refgtf = config['refgtf'],
   output:
     refbed
   conda:
-    'envs/make_bed_file.yaml'
+    'envs/agat.yaml'
+  resources: ### Largest sample used max RSS 20G, 30 min 
+    mem_mb=30000,
+    runtime='2h'
   shell:
-    'gtf2bed < {input} > {output}'
+    """
+    $CONDA_PREFIX/bin/agat_convert_sp_gff2bed.pl --gff {input.refgtf} -o {output}
+    """
 
 rule run_featureCounts:
   input:
@@ -423,6 +558,11 @@ rule run_featureCounts:
     bais = expand('data/bam/{sample}/{sample}_Aligned.sortedByCoord.out.bam.bai', sample = samples['samp'])
   output:
     'data/counts/featureCounts.txt'
+  conda:
+    'envs/subread.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   params:
     ref = config['refgtf']
   shell:
@@ -440,6 +580,11 @@ rule compile_QC_metrics:
     bam_dir = 'data/bam/'
   output:
     'data/Covariates_QC_metrics.csv'
+  conda:
+    'envs/Compile_QC_metrics.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     'Rscript {params.scripts}/Compile_QC_metrics.R {params.covs} {params.bam_dir} {input} {output}'
 
@@ -464,6 +609,11 @@ rule filter_samples_raw:
     results_dir + 'QC/sample_filters.txt',
     results_dir + 'QC/feature_filters.txt',
     results_dir + 'QC/chr_dist.pdf'
+  conda:
+    'envs/Filters.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     """
     mkdir -p {params.results_dir}/QC/
@@ -478,13 +628,18 @@ rule Normalization:
     results_dir + 'QC/Covariates_QC_metrics_intermediate.csv'
   output:
     results_dir + 'counts/normalizedCounts.txt',
-    temp(results_dir + 'counts/normalizedCounts.RDS'),
+    results_dir + 'counts/normalizedCounts.RDS',
     results_dir + 'QC/normalization.pdf'
   params:
     scripts = config['scripts_dir'],
     test = config['test'],
     adjust = config['adjust'],
     batch = config['batch_candidates']
+  conda:
+    'envs/Normalization.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     """
     Rscript {params.scripts}/DESeq2_normalization.R {input} '{params.test}' '{params.adjust}' '{params.batch}' {output}
@@ -501,6 +656,11 @@ rule filter_samples_norm:
     results_dir + 'QC/Covariates_QC_metrics_filter.csv',
     results_dir + 'QC/PCA_filter.pdf',
     results_dir + 'QC/PCA_filter.csv'
+  conda:
+    'envs/PCA_filter.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "Rscript {params.scripts}/PCA_filter.R {input} {output}"
 
@@ -515,6 +675,11 @@ rule Evaluate_batch:
   output:
     results_dir + 'QC/batch_evaluation.txt',
     results_dir + 'QC/batch_evaluation.pdf'
+  conda:
+    'envs/Normalization.yaml' ### Uses the same libraries
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     """
     Rscript {params.scripts}/Batch_evaluation.R {input} '{params.candidates}' '{params.method}' {output}
@@ -532,6 +697,11 @@ rule ComBat:
   output:
     results_dir + 'counts/finalCounts.txt',
     results_dir + 'counts/finalCounts.RDS'
+  conda:
+    'envs/ComBat.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     'Rscript {params.scripts}/ComBat.R {input} {output}'
 
@@ -559,6 +729,11 @@ rule DESeq:
   output:
     results_dir + '{test}/{strat}/DESeq2_results.txt',
     results_dir + '{test}/{strat}/DESeq2_results.pdf'
+  conda:
+    'envs/DESeq2.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   log: 
     results_dir + '{test}/{strat}/DESeq2_results.log'
   shell:
@@ -580,6 +755,11 @@ rule DE_plots:
     strats = strats_str
   output:
     results_dir + '{test}_DE.pdf'
+  conda:
+    'envs/DESeq2_plots.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "Rscript {params.scripts}/DESeq2_plots.R {output} '{wildcards.test}' '{params.strats}' {input}"
 
@@ -591,6 +771,11 @@ rule make_DE_excel:
   output:
     results_dir + "{test}_DESeq2_p{pval}.xls",
     results_dir + "{test}_DESeq2_sig_p{pval}.xls"
+  conda:
+    'envs/Create_excel_output.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "Rscript {params.scripts}/Create_excel_output.R {output} {wildcards.pval} {input}"
 
@@ -608,8 +793,13 @@ rule GSEA:
     results_dir + '{test}/{strat}/fgsea_results.txt',
     results_dir + '{test}/{strat}/fgsea_results.RDS',
     results_dir + '{test}/{strat}/fgsea_results.pdf'
+  conda:
+    'envs/fgsea.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
-    "Rscript {params.scripts}/fgsea.R {input} '{params.gmt}' '{params.species}' 'DESEq2' {output} {params.custom_sets}"
+    "Rscript {params.scripts}/fgsea.R {input} '{params.gmt}' '{params.species}' {output} {params.custom_sets}"
 
 rule GSEA_plots:
   input:
@@ -625,8 +815,13 @@ rule GSEA_plots:
     custom_sets = config['custom_sets'],
     strats = strats_str
   output:
-    pdf_file = results_dir + '{test}_GSEA.pdf',
-    pdf_dir = directory(results_dir + '{test}_GSEA')
+    results_dir + '{test}_GSEA.pdf',
+    directory(results_dir + '{test}_GSEA') 
+  conda:
+    'envs/GSEA_plots.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "Rscript {params.scripts}/GSEA_plots.R {output} {wildcards.test} '{params.gmt}' '{params.custom_sets}' '{params.strats}' {input}"
 
@@ -638,6 +833,11 @@ rule make_GSEA_excel:
   output:
     results_dir + "{test}_GSEA.xls",
     results_dir + "{test}_GSEA_sig.xls"
+  conda:
+    'envs/Create_excel_output.yaml'
+  resources: ### Largest sample used max RSS  
+    mem_mb=70000,
+    runtime='12h'
   shell:
     "Rscript {params.scripts}/Create_excel_output.R {output} 0.05 {input}"
 
